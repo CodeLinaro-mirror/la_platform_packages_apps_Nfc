@@ -17,6 +17,7 @@ package com.android.nfc;
 
 import static com.android.nfc.NfcService.PREF_NFC_ON;
 
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -27,6 +28,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -42,10 +45,12 @@ import android.content.BroadcastReceiver;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.nfc.NfcAdapter;
 import android.nfc.NfcServiceManager;
+import android.nfc.cardemulation.PollingFrame;
 import android.nfc.tech.Ndef;
 import android.os.AsyncTask;
 import android.os.Binder;
@@ -53,6 +58,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerExecutor;
 import android.os.PowerManager;
+import android.os.Process;
 import android.os.UserManager;
 import android.os.test.TestLooper;
 
@@ -114,6 +120,9 @@ public final class NfcServiceTest {
         AsyncTask.setDefaultExecutor(new HandlerExecutor(new Handler(mLooper.getLooper())));
 
         when(mNfcInjector.getMainLooper()).thenReturn(mLooper.getLooper());
+        when(mNfcInjector.isDebuggable()).thenReturn(true);
+        when(mNfcInjector.isRunningInUserTestHarness()).thenReturn(false);
+        when(mNfcInjector.getCallingUid()).thenReturn(Binder.getCallingUid());
         when(mNfcInjector.getNfcEventLog()).thenReturn(mNfcEventLog);
         when(mNfcInjector.makeDeviceHost(any())).thenReturn(mDeviceHost);
         when(mNfcInjector.getScreenStateHelper()).thenReturn(mScreenStateHelper);
@@ -269,5 +278,98 @@ public final class NfcServiceTest {
                 UserManager.DISALLOW_CHANGE_NEAR_FIELD_COMMUNICATION_RADIO)).thenReturn(true);
         mNfcService.mNfcAdapter.disable(true, PKG_NAME);
         assert(mNfcService.mState == NfcAdapter.STATE_ON);
+    }
+
+    @Test
+    public void testNotifyPollingLoop_withAdminPermission() {
+        NfcService.NfcAdapterService adapterService = mNfcService.new NfcAdapterService();
+        PollingFrame frame = new PollingFrame(
+                PollingFrame.POLLING_LOOP_TYPE_A,
+                new byte[] {0x01, 0x02},
+                0,
+                1000L,
+                false);
+
+        adapterService.notifyPollingLoop(frame);
+    }
+
+    @Test
+    public void testNotifyPollingLoop_withoutAdminPermission() {
+        NfcService.NfcAdapterService adapterService = mNfcService.new NfcAdapterService();
+        doThrow(new SecurityException("WRITE_SECURE_SETTINGS permission required"))
+                .when(mApplication)
+                .enforceCallingOrSelfPermission(
+                        eq(android.Manifest.permission.WRITE_SECURE_SETTINGS), anyString());
+        PollingFrame frame = new PollingFrame(
+                PollingFrame.POLLING_LOOP_TYPE_A,
+                new byte[] {0x01, 0x02},
+                0,
+                1000L,
+                false);
+
+        assertThrows(SecurityException.class, () -> adapterService.notifyPollingLoop(frame));
+    }
+
+    @Test
+    public void testNotifyHceDeactivated_withAdminPermission() {
+        NfcService.NfcAdapterService adapterService = mNfcService.new NfcAdapterService();
+
+        adapterService.notifyHceDeactivated();
+    }
+
+    @Test
+    public void testNotifyHceDeactivated_withoutAdminPermission() {
+        NfcService.NfcAdapterService adapterService = mNfcService.new NfcAdapterService();
+        doThrow(new SecurityException("WRITE_SECURE_SETTINGS permission required"))
+                .when(mApplication)
+                .enforceCallingOrSelfPermission(
+                        eq(android.Manifest.permission.WRITE_SECURE_SETTINGS), anyString());
+
+        assertThrows(SecurityException.class, () -> adapterService.notifyHceDeactivated());
+    }
+
+    @Test
+    public void testNotifyPollingLoop_onUserBuild_withTestApp() throws Exception {
+        NfcService.NfcAdapterService adapterService = mNfcService.new NfcAdapterService();
+        when(mNfcInjector.isDebuggable()).thenReturn(false);
+        when(mNfcInjector.isRunningInUserTestHarness()).thenReturn(false);
+        int testUid = 10001;
+        when(mNfcInjector.getCallingUid()).thenReturn(testUid);
+        when(mPackageManager.getPackagesForUid(testUid)).thenReturn(new String[] {"com.test.app"});
+        ApplicationInfo appInfo = new ApplicationInfo();
+        appInfo.flags = ApplicationInfo.FLAG_TEST_ONLY;
+        when(mPackageManager.getApplicationInfoAsUser(eq("com.test.app"), eq(0), any()))
+                .thenReturn(appInfo);
+        PollingFrame frame = new PollingFrame(
+                PollingFrame.POLLING_LOOP_TYPE_A,
+                new byte[] {0x01, 0x02},
+                0,
+                1000L,
+                false);
+
+        adapterService.notifyPollingLoop(frame);
+    }
+
+    @Test
+    public void testNotifyPollingLoop_onUserBuild_withoutTestApp_dropsData() throws Exception {
+        NfcService.NfcAdapterService adapterService = mNfcService.new NfcAdapterService();
+        when(mNfcInjector.isDebuggable()).thenReturn(false);
+        when(mNfcInjector.isRunningInUserTestHarness()).thenReturn(false);
+        int nonTestUid = 10002;
+        when(mNfcInjector.getCallingUid()).thenReturn(nonTestUid);
+        when(mPackageManager.getPackagesForUid(nonTestUid))
+                .thenReturn(new String[] {"com.normal.app"});
+        ApplicationInfo appInfo = new ApplicationInfo();
+        appInfo.flags = 0;
+        when(mPackageManager.getApplicationInfoAsUser(eq("com.normal.app"), eq(0), any()))
+                .thenReturn(appInfo);
+        PollingFrame frame = new PollingFrame(
+                PollingFrame.POLLING_LOOP_TYPE_A,
+                new byte[] {0x01, 0x02},
+                0,
+                1000L,
+                false);
+
+        adapterService.notifyPollingLoop(frame);
     }
 }

@@ -25,6 +25,8 @@ import android.content.res.Resources;
 import android.nfc.Constants;
 import android.nfc.NfcFrameworkInitializer;
 import android.nfc.NfcServiceManager;
+import android.os.Binder;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
@@ -257,6 +259,22 @@ public class NfcInjector {
         if (!isSatelliteModeSensitive()) return false;
         return Settings.Global.getInt(
                 mContext.getContentResolver(), Constants.SETTINGS_SATELLITE_MODE_ENABLED, 0) == 1;
+    }
+
+    /** Returns true if the build is debuggable. */
+    public boolean isDebuggable() {
+        return Build.isDebuggable();
+    }
+
+    /** Returns true if running in user test harness mode. */
+    public boolean isRunningInUserTestHarness() {
+        return ActivityManager.isRunningInUserTestHarness()
+                || ActivityManager.isRunningInTestHarness();
+    }
+
+    /** Returns the calling UID of the current Binder transaction. */
+    public int getCallingUid() {
+        return Binder.getCallingUid();
     }
 
     /**

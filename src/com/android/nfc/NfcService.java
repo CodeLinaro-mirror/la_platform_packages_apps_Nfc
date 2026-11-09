@@ -2562,8 +2562,45 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
             mWlcStateListener.remove(listener);
         }
 
+        private boolean isCallerTestApp() {
+            int callingUid = mNfcInjector.getCallingUid();
+            if (callingUid == Process.SHELL_UID || callingUid == Process.ROOT_UID) {
+                return true;
+            }
+            PackageManager pm = mContext.getPackageManager();
+            if (pm == null) {
+                return false;
+            }
+            String[] packages = pm.getPackagesForUid(callingUid);
+            if (packages == null) {
+                return false;
+            }
+            UserHandle userHandle = UserHandle.getUserHandleForUid(callingUid);
+            for (String pkg : packages) {
+                try {
+                    ApplicationInfo info = pm.getApplicationInfoAsUser(pkg, 0, userHandle);
+                    if ((info.flags & ApplicationInfo.FLAG_TEST_ONLY) != 0) {
+                        return true;
+                    }
+                } catch (PackageManager.NameNotFoundException ignored) {
+                    // Package was uninstalled or not found for this user; check next package.
+                }
+            }
+            return false;
+        }
+
+        private boolean isTestOrDebugCaller() {
+            return mNfcInjector.isDebuggable()
+                    || mNfcInjector.isRunningInUserTestHarness()
+                    || isCallerTestApp();
+        }
+
         @Override
         public void notifyPollingLoop(PollingFrame frame) {
+            NfcPermissions.enforceAdminPermissions(mContext);
+            if (!isTestOrDebugCaller()) {
+                return;
+            }
             try {
                 byte[] data;
                 int type = frame.getType();
@@ -2614,6 +2651,10 @@ public class NfcService implements DeviceHostListener, ForegroundUtils.Callback 
 
         @Override
         public void notifyHceDeactivated() {
+            NfcPermissions.enforceAdminPermissions(mContext);
+            if (!isTestOrDebugCaller()) {
+                return;
+            }
             try {
                 mCardEmulationManager.onHostCardEmulationDeactivated(1);
             } catch (Exception ex) {
